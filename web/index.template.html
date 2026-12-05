@@ -1,0 +1,331 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+    <title>BIST Kantitatif Analiz</title>
+    <script src="https://telegram.org/js/telegram-web-app.js"></script>
+    <script src="config.js"></script>
+    <style>
+/*__STYLE__*/
+        .update-box { display: flex; gap: 10px; align-items: flex-end; flex-wrap: wrap; background: var(--bg-panel); border: 1px solid var(--border-color); padding: 12px 15px; margin-bottom: 15px; border-radius: 4px; }
+        .update-box input[type=date] { padding: 8px 12px; background: #000; color: var(--neon-green); border: 1px solid var(--border-color); outline: none; font-family: inherit; color-scheme: dark; }
+        #upd-status { font-size: 12px; color: #aaa; align-self: center; }
+        #upd-status.ok { color: var(--neon-green); }
+        #upd-status.err { color: #ff6b6b; }
+        .btn:disabled { opacity: 0.5; cursor: not-allowed; }
+        .build-info { font-size: 11px; color: #777; margin: -8px 0 12px; }
+        .empty { padding: 20px; color: #ff6b6b; }
+        @media (max-width: 768px) {
+            .update-box > * { flex: 1 1 100%; }
+            .update-box input[type=date] { min-height: 40px; font-size: 14px; box-sizing: border-box; width: 100%; }
+        }
+    </style>
+</head>
+<body>
+    <div class="container">
+        <div class="header">
+            <h2>BIST SEKTÖREL ÇARPAN VE KARLILIK MATRİSİ</h2>
+        </div>
+
+<!--__INFO__-->
+        <div class="update-box" id="update-box">
+            <div class="filter-group">
+                <label>Güncellenecek Gün</label>
+                <input type="date" id="upd-date">
+            </div>
+            <button type="button" class="btn" id="upd-btn">⟳ Ziraat'ten Güncelle</button>
+            <span id="upd-status"></span>
+        </div>
+        <div class="build-info" id="build-info"></div>
+
+        <form class="filters" onsubmit="return false">
+            <div class="filter-group">
+                <label>Tarih Seçimi</label>
+                <select id="date"></select>
+            </div>
+            <div class="filter-group">
+                <label>Sektör (Filtreleme)</label>
+                <select id="sector"><option value="Tümü">TÜM SEKTÖRLER</option></select>
+            </div>
+            <div class="filter-group">
+                <label>Hızlı Filtre</label>
+                <select id="only_top">
+                    <option value="0">Tüm Hisseleri Göster</option>
+                    <option value="1">🏆 Sadece Sektör Liderlerini (Top 3) Göster</option>
+                </select>
+            </div>
+            <div class="filter-group">
+                <label>Hisse Kodu (Kod) Filtresi</label>
+                <input type="text" id="kod-filter" placeholder="örn: THYAO, AKBNK" autocomplete="off">
+            </div>
+            <div class="filter-actions">
+                <button type="button" class="btn" id="col-btn">⚙ Sütunlar</button>
+            </div>
+        </form>
+        <div class="row-count" id="row-count"></div>
+
+        <div class="table-wrapper" id="table-wrapper"><div class="empty" style="color:#888">Yükleniyor…</div></div>
+    </div>
+
+    <div id="ticker-tooltip"></div>
+    <div id="col-panel">
+        <div class="panel-head"><span>Sütunları Düzenle</span><button type="button" class="btn" id="col-close">✕</button></div>
+        <div class="panel-actions">
+            <button type="button" class="btn" id="col-show-all">Hepsini Göster</button>
+            <button type="button" class="btn" id="col-reset">Sıfırla</button>
+        </div>
+        <ul id="col-list"></ul>
+    </div>
+
+    <script>
+    (function () {
+        const cfg = window.APP_CONFIG || {};
+        const tg = window.Telegram && window.Telegram.WebApp;
+        if (tg) { try { tg.ready(); tg.expand(); } catch (e) {} }
+        const initData = tg ? (tg.initData || '') : '';
+
+        const LEFT_COLS = ['Tarih', 'Sektör', 'Adı', 'Kod', 'Günlük Değ. %'];
+        const STORAGE_KEY = 'bist_cols_v1';
+        const $ = id => document.getElementById(id);
+        const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+        let meta = null, cache = {}, cur = null;
+        let state = { order: [], hidden: [] };
+
+        async function getJSON(url) {
+            const r = await fetch(url + (url.includes('?') ? '&' : '?') + 't=' + Date.now(), { cache: 'no-store' });
+            if (!r.ok) throw new Error(url + ' ' + r.status);
+            return r.json();
+        }
+
+        // ---------- durum / sütun tercihleri ----------
+        function loadState(columns) {
+            let s = {};
+            try { s = JSON.parse(localStorage.getItem(STORAGE_KEY)) || {}; } catch (e) {}
+            const order = (s.order || []).filter(n => columns.includes(n));
+            columns.forEach(n => { if (!order.includes(n)) order.push(n); });
+            state = { order, hidden: (s.hidden || []).filter(n => columns.includes(n)) };
+        }
+        function saveState() { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); }
+
+        // ---------- tablo ----------
+        function render() {
+            const wrap = $('table-wrapper');
+            if (!cur || !cur.rows.length) { wrap.innerHTML = '<div class="empty">Veri bulunamadı.</div>'; $('row-count').textContent = ''; return; }
+            const cols = cur.columns, idx = {};
+            cols.forEach((c, i) => idx[c] = i);
+            const iKod = idx['Kod'], iSec = idx['Sektör'], iRank = idx['Sektör Sırası'];
+            const sector = $('sector').value;
+            const onlyTop = $('only_top').value === '1';
+            const terms = $('kod-filter').value.toUpperCase().split(/[\s,;]+/).filter(Boolean);
+            const red = new Set(meta.red_tickers || []);
+            const tips = meta.tooltips || {};
+            const kodOf = r => String(r[iKod] == null ? '' : r[iKod]).toUpperCase();
+
+            let rows = cur.rows.filter(r => sector === 'Tümü' || r[iSec] === sector);
+            if (onlyTop) rows = rows.filter(r => (iRank !== undefined && r[iRank]) || kodOf(r) === 'SEKTÖR');
+            if (terms.length) {
+                const matched = new Set();
+                rows.forEach(r => { const k = kodOf(r); if (k !== 'SEKTÖR' && terms.some(t => k.includes(t))) matched.add(r[iSec]); });
+                rows = rows.filter(r => { const k = kodOf(r); return k === 'SEKTÖR' ? matched.has(r[iSec]) : terms.some(t => k.includes(t)); });
+            }
+            const shown = rows.filter(r => kodOf(r) !== 'SEKTÖR').length;
+            $('row-count').textContent = terms.length ? shown + ' hisse listeleniyor' : '';
+
+            const visible = state.order.filter(n => !state.hidden.includes(n));
+            let html = '<table><thead><tr>' + visible.map(n => '<th data-col="' + esc(n) + '">' + esc(n) + '</th>').join('') + '</tr></thead><tbody>';
+            rows.forEach(r => {
+                const imp = (cur.importance || {})[r[iSec]] || {};
+                html += '<tr class="' + (kodOf(r) === 'SEKTÖR' ? 'sector-row' : '') + '">';
+                visible.forEach(col => {
+                    const i = idx[col];
+                    const v = r[i] == null ? '' : r[i];
+                    const sv = esc(v);
+                    const left = LEFT_COLS.includes(col) ? ' txt' : '';
+                    if (col === 'Sektör Sırası') {
+                        const s = String(v);
+                        const m = s.includes('1.') ? 'rank-1' : s.includes('2.') ? 'rank-2' : s.includes('3.') ? 'rank-3' : null;
+                        html += m ? '<td class="rank-cell ' + m + '">' + sv + '</td>' : '<td></td>';
+                    } else if (col === 'Kod' && red.has(String(v))) {
+                        html += '<td class="ticker-red txt" data-tooltip="' + esc(tips[v] || '') + '">' + sv + '</td>';
+                    } else {
+                        const lvl = imp[col];
+                        const cls = ((lvl !== undefined ? 'imp-' + lvl : '') + left).trim();
+                        html += '<td' + (cls ? ' class="' + cls + '"' : '') + '>' + sv + '</td>';
+                    }
+                });
+                html += '</tr>';
+            });
+            wrap.innerHTML = html + '</tbody></table>';
+        }
+
+        // ---------- veri yükleme ----------
+        function fillDates() {
+            const sel = $('date');
+            sel.innerHTML = (meta.dates || []).map(d => '<option value="' + esc(d) + '">' + esc(d) + '</option>').join('');
+        }
+        function fillSectors() {
+            const si = cur.columns.indexOf('Sektör');
+            const set = new Set(cur.rows.map(r => r[si]).filter(s => s && s !== 'ENDEKSLER'));
+            const prev = $('sector').value;
+            const list = Array.from(set).sort((a, b) => a.localeCompare(b, 'tr'));
+            $('sector').innerHTML = '<option value="Tümü">TÜM SEKTÖRLER</option>' + list.map(s => '<option value="' + esc(s) + '">' + esc(s) + '</option>').join('');
+            if (list.includes(prev)) $('sector').value = prev;
+        }
+        async function loadDate(d) {
+            if (!d) { cur = null; render(); return; }
+            cur = cache[d] || (cache[d] = await getJSON('data/' + d + '.json'));
+            $('date').value = d;
+            loadState(cur.columns);
+            fillSectors();
+            render();
+        }
+        function showBuildInfo() {
+            const st = meta.status || {};
+            $('build-info').textContent = 'Son derleme: ' + (meta.built_at || '-').replace('T', ' ') + (st.message ? ' — ' + st.message : '');
+        }
+        async function init() {
+            try {
+                meta = await getJSON('data/index.json');
+            } catch (e) {
+                $('table-wrapper').innerHTML = '<div class="empty">Veri yüklenemedi: ' + esc(e.message) + '</div>';
+                return;
+            }
+            fillDates();
+            showBuildInfo();
+            await loadDate(meta.latest);   // varsayılan: en güncel gün
+        }
+
+        // ---------- filtre olayları ----------
+        $('date').addEventListener('change', e => loadDate(e.target.value));
+        $('sector').addEventListener('change', render);
+        $('only_top').addEventListener('change', render);
+        let t = null;
+        $('kod-filter').addEventListener('input', () => { clearTimeout(t); t = setTimeout(render, 150); });
+        $('kod-filter').addEventListener('keydown', e => { if (e.key === 'Enter') e.preventDefault(); });
+
+        // ---------- sütun paneli ----------
+        const panel = $('col-panel'), list = $('col-list');
+        function renderList() {
+            list.innerHTML = '';
+            state.order.forEach((name, idx) => {
+                const li = document.createElement('li');
+                li.draggable = true;
+                li.innerHTML = '<span class="handle">☰</span><input type="checkbox" id="cc-' + idx + '"' + (state.hidden.includes(name) ? '' : ' checked') + '><label for="cc-' + idx + '"></label><button type="button" class="mv up">▲</button><button type="button" class="mv down">▼</button>';
+                li.querySelector('label').textContent = name;
+                li.querySelector('input').addEventListener('change', e => {
+                    if (e.target.checked) state.hidden = state.hidden.filter(n => n !== name);
+                    else if (!state.hidden.includes(name)) state.hidden.push(name);
+                    saveState(); render();
+                });
+                li.querySelector('.up').addEventListener('click', () => move(name, -1));
+                li.querySelector('.down').addEventListener('click', () => move(name, 1));
+                li.addEventListener('dragstart', e => { li.classList.add('dragging'); e.dataTransfer.setData('text/plain', name); });
+                li.addEventListener('dragend', () => li.classList.remove('dragging'));
+                li.addEventListener('dragover', e => { e.preventDefault(); li.classList.add('drag-over'); });
+                li.addEventListener('dragleave', () => li.classList.remove('drag-over'));
+                li.addEventListener('drop', e => {
+                    e.preventDefault(); li.classList.remove('drag-over');
+                    const from = e.dataTransfer.getData('text/plain');
+                    if (!from || from === name) return;
+                    state.order.splice(state.order.indexOf(from), 1);
+                    state.order.splice(state.order.indexOf(name), 0, from);
+                    saveState(); render(); renderList();
+                });
+                list.appendChild(li);
+            });
+        }
+        function move(name, dir) {
+            const i = state.order.indexOf(name), j = i + dir;
+            if (j < 0 || j >= state.order.length) return;
+            state.order.splice(i, 1); state.order.splice(j, 0, name);
+            saveState(); render(); renderList();
+        }
+        $('col-btn').addEventListener('click', () => { if (!cur) return; panel.classList.toggle('open'); renderList(); });
+        $('col-close').addEventListener('click', () => panel.classList.remove('open'));
+        $('col-show-all').addEventListener('click', () => { state.hidden = []; saveState(); render(); renderList(); });
+        $('col-reset').addEventListener('click', () => { state = { order: cur.columns.slice(), hidden: [] }; saveState(); render(); renderList(); });
+
+        // ---------- tooltip (fare + dokunmatik) ----------
+        const tip = $('ticker-tooltip');
+        function place(x, y) {
+            const pad = 14;
+            let left = x + pad, top = y + pad;
+            if (left + tip.offsetWidth > window.innerWidth - 10) left = Math.max(5, x - tip.offsetWidth - pad);
+            if (top + tip.offsetHeight > window.innerHeight - 10) top = Math.max(5, y - tip.offsetHeight - pad);
+            tip.style.left = left + 'px'; tip.style.top = top + 'px';
+        }
+        document.addEventListener('mouseover', e => {
+            const c = e.target.closest('td[data-tooltip]');
+            if (c && c.dataset.tooltip) { tip.textContent = c.dataset.tooltip; tip.style.display = 'block'; }
+        });
+        document.addEventListener('mousemove', e => { if (tip.style.display === 'block') place(e.clientX, e.clientY); });
+        document.addEventListener('mouseout', e => { if (e.target.closest('td[data-tooltip]')) tip.style.display = 'none'; });
+        document.addEventListener('click', e => {   // dokunmatik ekranlar
+            const c = e.target.closest('td[data-tooltip]');
+            if (c && c.dataset.tooltip && window.matchMedia('(hover: none)').matches) {
+                tip.textContent = c.dataset.tooltip; tip.style.display = 'block'; place(e.clientX, e.clientY);
+            } else if (window.matchMedia('(hover: none)').matches) {
+                tip.style.display = 'none';
+            }
+        });
+
+        // ---------- Ziraat'ten güncelleme (Worker -> GitHub Actions) ----------
+        const status = (msg, cls) => { const s = $('upd-status'); s.textContent = msg; s.className = cls || ''; };
+        const pad2 = n => String(n).padStart(2, '0');
+        (function setDefaultDate() {
+            const n = new Date();
+            $('upd-date').value = n.getFullYear() + '-' + pad2(n.getMonth() + 1) + '-' + pad2(n.getDate());
+        })();
+        if (!initData) status('Güncelleme yalnızca Telegram Mini App içinden yapılabilir.', '');
+
+        $('upd-btn').addEventListener('click', async () => {
+            if (!cfg.WORKER_URL) return status('config.js içinde WORKER_URL tanımlı değil.', 'err');
+            if (!initData) return status('Güncelleme için uygulamayı Telegram içinden açın.', 'err');
+            const v = $('upd-date').value;
+            if (!v) return status('Lütfen bir gün seçin.', 'err');
+            const [y, m, d] = v.split('-');
+            const date = d + '-' + m + '-' + y.slice(2);
+            const btn = $('upd-btn');
+            btn.disabled = true;
+            status('Tetikleniyor…');
+            const prevBuilt = meta && meta.built_at;
+            try {
+                const r = await fetch(cfg.WORKER_URL, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ date, initData }) });
+                if (!r.ok) {
+                    let msg = r.status;
+                    try { msg = (await r.json()).error || msg; } catch (e) {}
+                    throw new Error(msg);
+                }
+            } catch (e) { status('Hata: ' + e.message, 'err'); btn.disabled = false; return; }
+
+            status('Güncelleme çalışıyor (1-3 dk sürebilir)…');
+            const t0 = Date.now();
+            const timer = setInterval(async () => {
+                try {
+                    const m2 = await getJSON('data/index.json');
+                    if (m2.built_at !== prevBuilt) {
+                        clearInterval(timer);
+                        meta = m2; cache = {};
+                        fillDates(); showBuildInfo();
+                        await loadDate(meta.latest);     // yenilenmiş en güncel gün gösterilir
+                        const st = m2.status || {};
+                        status(st.message || 'Güncellendi.', st.ok === false ? 'err' : 'ok');
+                        btn.disabled = false;
+                        return;
+                    }
+                } catch (e) {}
+                if (Date.now() - t0 > 8 * 60 * 1000) {
+                    clearInterval(timer);
+                    status('Zaman aşımı: biraz sonra sayfayı yenileyin.', 'err');
+                    btn.disabled = false;
+                }
+            }, 8000);
+        });
+
+        init();
+    })();
+    </script>
+</body>
+</html>

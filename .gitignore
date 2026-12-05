@@ -1,0 +1,10 @@
+venv/
+__pycache__/
+site/
+data/pdfs/
+data/output/
+data/logs/
+data/db/scheduler.lock
+worker/node_modules/
+worker/.wrangler/
+.dev.vars
