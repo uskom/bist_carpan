@@ -4,10 +4,10 @@ compatibility_date = "2024-11-01"
 
 [vars]
 # GitHub Pages adresinizin origin'i (yol olmadan): https://KULLANICI.github.io
-ALLOWED_ORIGIN = "https://KULLANICI.github.io"
+ALLOWED_ORIGIN = "https://uskom.github.io"
 # Telegram kullanıcı ID'leriniz (virgülle ayrılmış). ID'nizi @userinfobot'tan öğrenin.
-ALLOWED_USER_IDS = "123456789"
-GH_REPO = "KULLANICI/REPO_ADI"
+ALLOWED_USER_IDS = "867760506"
+GH_REPO = "uskom/bist_carpan"
 GH_WORKFLOW = "update.yml"
 GH_REF = "main"
 # BOT_TOKEN ve GH_TOKEN: `npx wrangler secret put ...` ile eklenir (bu dosyaya yazmayın)
